@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+packages/database/generated/
+packages/database/src/generated/
+**/generated/prisma/
+*.log
+.DS_Store
+Thumbs.db
