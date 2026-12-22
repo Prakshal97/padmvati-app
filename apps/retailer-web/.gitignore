@@ -1,0 +1,15 @@
+# Next.js build output
+.next/
+out/
+
+# Local environment overrides
+.env
+.env.local
+.env.*.local
+
+# Dependencies (in case installed locally)
+node_modules/
+
+# TypeScript build info
+*.tsbuildinfo
+next-env.d.ts
