@@ -19,4 +19,15 @@ model User {
   name      String
   role      Role
   createdAt DateTime @default(now())
+  isActive   Boolean   @default(true)
+}
+
+model OtpCode {
+  id         String    @id @default(uuid())
+  phone      String
+  code       String
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime  @default(now())
+  @@index([phone])
 }
