@@ -9,7 +9,7 @@ export class AuthController {
 
   @Post('request-otp')
   @HttpCode(HttpStatus.OK)
-  requestOtp(@Body() dto: RequestOtpDto): { message: string } {
+  async requestOtp(@Body() dto: RequestOtpDto): Promise<{ message: string }> {
     return this.authService.requestOtp(dto);
   }
 
