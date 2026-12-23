@@ -1,4 +1,4 @@
-
+import UserManagement from '@/components/users/UserManagement';
 import { notFound } from 'next/navigation';
 import { ArrowRight, Clock3 } from 'lucide-react';
 import { navigationItems } from '@/lib/navigation';
@@ -19,6 +19,9 @@ export default async function ModulePage({
   }
 
   const Icon = item.icon;
+  if (section === 'users') {
+  return <UserManagement />;
+}
 
   return (
     <main className="space-y-8 p-5 sm:p-8">

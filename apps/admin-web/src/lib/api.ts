@@ -1,4 +1,4 @@
-
+import type { AdminUser } from '@/types';
 import { API_BASE_URL } from './config';
 
 async function apiRequest<T>(
@@ -62,4 +62,29 @@ export async function checkBackendHealth(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export async function getUsers(
+  accessToken: string
+): Promise<AdminUser[]> {
+  return apiRequest<AdminUser[]>('/users', {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+}
+
+export async function updateUserStatus(
+  id: string,
+  isActive: boolean,
+  accessToken: string
+): Promise<AdminUser> {
+  return apiRequest<AdminUser>(`/users/${id}`, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({ isActive }),
+  });
 }
