@@ -17,16 +17,16 @@ function DashboardContent({
 }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { session, isAuthenticated, logout } = useAuth();
+const { session, isAuthenticated, isReady, logout } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
 
-  useEffect(() => {
-    if (!isAuthenticated) {
-      router.replace('/');
-    }
-  }, [isAuthenticated, router]);
+useEffect(() => {
+  if (isReady && !isAuthenticated) {
+    router.replace('/');
+  }
+}, [isReady, isAuthenticated, router]);
 
-  if (!isAuthenticated) return null;
+if (!isReady || !isAuthenticated) return null;
 
   const userName = session?.user.name || 'Admin User';
   const phone = session?.user.phone || 'Administrator';
