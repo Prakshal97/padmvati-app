@@ -20,6 +20,7 @@ model User {
   role      Role
   createdAt DateTime @default(now())
   isActive   Boolean   @default(true)
+  wallet    Wallet?
 }
 
 model OtpCode {
@@ -30,4 +31,76 @@ model OtpCode {
   consumedAt DateTime?
   createdAt  DateTime  @default(now())
   @@index([phone])
+}
+
+enum TransactionType {
+  RECHARGE
+  BBPS
+  DMT
+  AEPS
+  MOCK_CREDIT
+}
+
+enum TransactionStatus {
+  INITIATED
+  PENDING
+  SUCCESS
+  FAILED
+  REVERSED
+}
+
+model Wallet {
+  id             String        @id @default(uuid())
+  userId         String        @unique
+  balanceInPaise BigInt        @default(0)
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  user           User          @relation(fields: [userId], references: [id], onDelete: Restrict)
+  transactions   Transaction[]
+  ledgerEntries  LedgerEntry[]
+  activityLogs   ActivityLog[]
+}
+
+model Transaction {
+  id            String            @id @default(uuid())
+  walletId      String
+  type          TransactionType
+  status        TransactionStatus
+  amountInPaise BigInt
+  description   String?
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+  wallet        Wallet            @relation(fields: [walletId], references: [id], onDelete: Restrict)
+  ledgerEntry   LedgerEntry?
+  activityLogs  ActivityLog[]
+
+  @@index([walletId, createdAt])
+  @@index([type, status])
+}
+
+model LedgerEntry {
+  id               String      @id @default(uuid())
+  transactionId    String      @unique
+  walletId         String
+  delta            BigInt
+  resultingBalance BigInt
+  createdAt        DateTime    @default(now())
+  transaction      Transaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  wallet           Wallet      @relation(fields: [walletId], references: [id], onDelete: Restrict)
+
+  @@index([walletId, createdAt])
+}
+
+model ActivityLog {
+  id            String      @id @default(uuid())
+  walletId      String
+  transactionId String
+  action        String
+  description   String
+  createdAt     DateTime    @default(now())
+  wallet        Wallet      @relation(fields: [walletId], references: [id], onDelete: Restrict)
+  transaction   Transaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+
+  @@index([walletId, createdAt])
+  @@index([transactionId])
 }
