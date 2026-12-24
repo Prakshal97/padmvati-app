@@ -1,10 +1,19 @@
-import { Body, Controller, Get, Post, UnauthorizedException, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Post,
+  Query,
+  UnauthorizedException,
+  UseGuards,
+} from '@nestjs/common';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { MockCreditDto } from './dto/mock-credit.dto';
+import { TransactionHistoryQueryDto } from './dto/transaction-history-query.dto';
 import { WalletService } from './wallet.service';
-import type { MockCreditResult, WalletBalance } from './wallet.service';
+import type { MockCreditResult, TransactionHistory, WalletBalance } from './wallet.service';
 
 @Controller('wallet/me')
 @UseGuards(JwtAuthGuard)
@@ -18,6 +27,18 @@ export class WalletController {
     }
 
     return this.walletService.getBalance(currentUser.sub);
+  }
+
+  @Get('transactions')
+  async getTransactions(
+    @CurrentUser() currentUser: JwtPayload | undefined,
+    @Query() query: TransactionHistoryQueryDto,
+  ): Promise<TransactionHistory> {
+    if (!currentUser?.sub) {
+      throw new UnauthorizedException('Invalid authorization token');
+    }
+
+    return this.walletService.getTransactions(currentUser.sub, query.page, query.limit);
   }
 
   @Post('mock-credit')

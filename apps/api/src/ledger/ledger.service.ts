@@ -1,8 +1,9 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@padmavati/database';
 import { PrismaService } from '../prisma/prisma.service';
 
-export type WalletTransactionType = 'RECHARGE' | 'BBPS' | 'DMT' | 'AEPS' | 'MOCK_CREDIT';
+export type WalletTransactionType =
+  Prisma.TransactionGetPayload<Prisma.TransactionDefaultArgs>['type'];
 
 export type WalletTransactionStatus = 'INITIATED' | 'PENDING' | 'SUCCESS' | 'FAILED' | 'REVERSED';
 
@@ -29,22 +30,37 @@ export class LedgerService {
   constructor(private readonly prisma: PrismaService) {}
 
   async post(input: PostLedgerTransactionInput): Promise<PostedLedgerTransaction> {
-    if (input.amountInPaise <= 0n) {
+    if (typeof input.amountInPaise !== 'bigint' || input.amountInPaise <= 0n) {
       throw new BadRequestException('amountInPaise must be a positive integer');
+    }
+
+    if (input.direction !== 'CREDIT' && input.direction !== 'DEBIT') {
+      throw new BadRequestException('Invalid transaction direction');
     }
 
     const delta = input.direction === 'CREDIT' ? input.amountInPaise : -input.amountInPaise;
 
     for (let attempt = 1; attempt <= MAX_TRANSACTION_ATTEMPTS; attempt += 1) {
       try {
+        // Keep posting atomic and serialize ledger snapshots so concurrent debits cannot overdraw.
         return await this.prisma.client.$transaction(
           async (transactionClient) => {
-            const wallet = await transactionClient.wallet.upsert({
-              where: { userId: input.userId },
-              create: { user: { connect: { id: input.userId } } },
-              update: {},
-              select: { id: true },
-            });
+            const wallet =
+              input.direction === 'CREDIT'
+                ? await transactionClient.wallet.upsert({
+                    where: { userId: input.userId },
+                    create: { user: { connect: { id: input.userId } } },
+                    update: {},
+                    select: { id: true },
+                  })
+                : await transactionClient.wallet.findUnique({
+                    where: { userId: input.userId },
+                    select: { id: true },
+                  });
+
+            if (!wallet) {
+              throw new NotFoundException('Wallet not found');
+            }
 
             const ledgerTotals = await transactionClient.ledgerEntry.aggregate({
               where: { walletId: wallet.id },

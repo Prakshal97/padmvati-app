@@ -10,6 +10,7 @@ describe('LedgerService', () => {
   const tx = {
     wallet: {
       upsert: jest.fn(),
+      findUnique: jest.fn(),
       update: jest.fn(),
     },
     ledgerEntry: {
@@ -28,6 +29,7 @@ describe('LedgerService', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     tx.wallet.upsert.mockResolvedValue({ id: 'wallet-1' });
+    tx.wallet.findUnique.mockResolvedValue({ id: 'wallet-1' });
     tx.ledgerEntry.aggregate.mockResolvedValue({ _sum: { delta: 250n } });
     tx.transaction.create.mockResolvedValue({ id: 'transaction-1' });
     tx.ledgerEntry.create.mockResolvedValue({});
@@ -138,6 +140,31 @@ describe('LedgerService', () => {
       }),
     ).rejects.toThrow(new BadRequestException('Insufficient wallet balance'));
     expect(tx.transaction.create).not.toHaveBeenCalled();
+  });
+
+  it('posts a debit with a negative ledger delta and the reduced resulting balance', async () => {
+    const result = await service.post({
+      userId: 'user-1',
+      type: 'DMT',
+      status: 'SUCCESS',
+      amountInPaise: 125n,
+      direction: 'DEBIT',
+      action: 'DEBIT_DMT',
+    });
+
+    expect(result.balanceInPaise).toBe('125');
+    expect(tx.ledgerEntry.create).toHaveBeenCalledWith({
+      data: {
+        transactionId: 'transaction-1',
+        walletId: 'wallet-1',
+        delta: -125n,
+        resultingBalance: 125n,
+      },
+    });
+    expect(tx.wallet.update).toHaveBeenCalledWith({
+      where: { id: 'wallet-1' },
+      data: { balanceInPaise: 125n },
+    });
   });
 
   it('propagates a pipeline failure from the atomic transaction', async () => {
