@@ -6,6 +6,7 @@ import type { INestApplication } from '@nestjs/common';
 import { AppModule } from '../app.module';
 import { LedgerService } from '../ledger/ledger.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { WalletService } from './wallet.service';
 
 const integrationDescribe = process.env.WALLET_INTEGRATION_TESTS === '1' ? describe : describe.skip;
 
@@ -16,11 +17,29 @@ interface WalletApiResult {
   balanceInRupees: string;
 }
 
+interface TransactionHistoryResult {
+  data: Array<{
+    id: string;
+    type: string;
+    status: string;
+    amountInPaise: string;
+    description: string | null;
+    createdAt: string;
+  }>;
+  pagination: {
+    currentPage: number;
+    pageSize: number;
+    totalRecords: number;
+    totalPages: number;
+  };
+}
+
 integrationDescribe('Wallet API integration', () => {
   let app: INestApplication;
   let prisma: PrismaService;
   let jwtService: JwtService;
   let ledgerService: LedgerService;
+  let walletService: WalletService;
   let baseUrl: string;
   const testUsers: User[] = [];
 
@@ -34,6 +53,7 @@ integrationDescribe('Wallet API integration', () => {
     prisma = app.get(PrismaService);
     jwtService = app.get(JwtService);
     ledgerService = app.get(LedgerService);
+    walletService = app.get(WalletService);
     await app.listen(0, '127.0.0.1');
     baseUrl = await app.getUrl();
   });
@@ -87,9 +107,11 @@ integrationDescribe('Wallet API integration', () => {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ amountInPaise: 100 }),
     });
+    const transactionsResponse = await fetch(`${baseUrl}/wallet/me/transactions`);
 
     expect(balanceResponse.status).toBe(401);
     expect(creditResponse.status).toBe(401);
+    expect(transactionsResponse.status).toBe(401);
   });
 
   it('returns 404 for an authenticated user without a wallet', async () => {
@@ -97,8 +119,12 @@ integrationDescribe('Wallet API integration', () => {
     const response = await fetch(`${baseUrl}/wallet/me/balance`, {
       headers: { authorization: `Bearer ${token}` },
     });
+    const historyResponse = await fetch(`${baseUrl}/wallet/me/transactions`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
 
     expect(response.status).toBe(404);
+    expect(historyResponse.status).toBe(404);
   });
 
   it('posts the four-step mock-credit pipeline and returns exact paise and rupees', async () => {
@@ -200,6 +226,99 @@ integrationDescribe('Wallet API integration', () => {
     ).resolves.toBeNull();
   });
 
+  it('returns the authenticated user transaction history in descending order with pagination', async () => {
+    const first = await createAuthenticatedUser();
+    const second = await createAuthenticatedUser();
+    await walletService.applyTransaction(first.user.id, 'MOCK_CREDIT', 100n, 'CREDIT');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await walletService.applyTransaction(first.user.id, 'MOCK_CREDIT', 200n, 'CREDIT');
+    await walletService.applyTransaction(second.user.id, 'MOCK_CREDIT', 900n, 'CREDIT');
+
+    const pageOneResponse = await fetch(`${baseUrl}/wallet/me/transactions?page=1&limit=1`, {
+      headers: { authorization: `Bearer ${first.token}` },
+    });
+    const pageOne = (await pageOneResponse.json()) as TransactionHistoryResult;
+    const pageTwoResponse = await fetch(`${baseUrl}/wallet/me/transactions?page=2&limit=1`, {
+      headers: { authorization: `Bearer ${first.token}` },
+    });
+    const pageTwo = (await pageTwoResponse.json()) as TransactionHistoryResult;
+    const defaultResponse = await fetch(`${baseUrl}/wallet/me/transactions`, {
+      headers: { authorization: `Bearer ${first.token}` },
+    });
+    const defaultPage = (await defaultResponse.json()) as TransactionHistoryResult;
+
+    expect(pageOneResponse.status).toBe(200);
+    expect(pageOne.data).toHaveLength(1);
+    expect(pageOne.data[0].amountInPaise).toBe('200');
+    expect(pageOne.pagination).toEqual({
+      currentPage: 1,
+      pageSize: 1,
+      totalRecords: 2,
+      totalPages: 2,
+    });
+    expect(pageTwoResponse.status).toBe(200);
+    expect(pageTwo.data).toHaveLength(1);
+    expect(pageTwo.data[0].amountInPaise).toBe('100');
+    expect(pageTwo.pagination.currentPage).toBe(2);
+    expect(pageTwo.pagination.totalRecords).toBe(2);
+    expect(defaultPage.data).toHaveLength(2);
+    expect(defaultPage.pagination).toEqual({
+      currentPage: 1,
+      pageSize: 10,
+      totalRecords: 2,
+      totalPages: 1,
+    });
+  });
+
+  it.each(['page=0', 'page=1.5', 'page=abc', 'limit=0', 'limit=101'])(
+    'rejects invalid transaction-history pagination: %s',
+    async (query) => {
+      const { token } = await createAuthenticatedUser();
+      const response = await fetch(`${baseUrl}/wallet/me/transactions?${query}`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+      expect(response.status).toBe(400);
+    },
+  );
+
+  it('applies a debit through the shared service and rejects overdraw without writes', async () => {
+    const { user } = await createAuthenticatedUser();
+    await walletService.applyTransaction(user.id, 'MOCK_CREDIT', 1000n, 'CREDIT');
+
+    const debit = await walletService.applyTransaction(user.id, 'DMT', 300n, 'DEBIT');
+    const wallet = await prisma.client.wallet.findUniqueOrThrow({
+      where: { userId: user.id },
+    });
+    const debitEntry = await prisma.client.ledgerEntry.findUniqueOrThrow({
+      where: { transactionId: debit.transactionId },
+    });
+    const transactionCountBeforeOverdraw = await prisma.client.transaction.count({
+      where: { walletId: wallet.id },
+    });
+
+    expect(debitEntry.delta).toBe(-300n);
+    expect(debitEntry.resultingBalance).toBe(700n);
+    expect(wallet.balanceInPaise).toBe(700n);
+
+    await expect(
+      walletService.applyTransaction(user.id, 'DMT', 701n, 'DEBIT'),
+    ).rejects.toMatchObject({ status: 400 });
+
+    await expect(prisma.client.transaction.count({ where: { walletId: wallet.id } })).resolves.toBe(
+      transactionCountBeforeOverdraw,
+    );
+    await expect(
+      prisma.client.ledgerEntry.aggregate({
+        where: { walletId: wallet.id },
+        _sum: { delta: true },
+      }),
+    ).resolves.toMatchObject({ _sum: { delta: 700n } });
+    await expect(prisma.client.activityLog.count({ where: { walletId: wallet.id } })).resolves.toBe(
+      transactionCountBeforeOverdraw,
+    );
+  });
+
   it('rolls back wallet, transaction, and ledger writes when activity logging fails', async () => {
     const { user } = await createAuthenticatedUser();
 
@@ -256,5 +375,47 @@ integrationDescribe('Wallet API integration', () => {
     expect(wallet.balanceInPaise).toBe(ledgerTotal);
     expect(ledgerTotal).toBe(8000n);
     expect(resultingBalances).toEqual([1000n, 2000n, 3000n, 4000n, 5000n, 6000n, 7000n, 8000n]);
+  });
+
+  it('prevents concurrent debits from overspending or creating partial transactions', async () => {
+    const { user } = await createAuthenticatedUser();
+    await walletService.applyTransaction(user.id, 'MOCK_CREDIT', 1000n, 'CREDIT');
+
+    const results = await Promise.allSettled(
+      Array.from({ length: 8 }, () =>
+        walletService.applyTransaction(user.id, 'DMT', 200n, 'DEBIT'),
+      ),
+    );
+    const fulfilled = results.filter((result) => result.status === 'fulfilled');
+    const rejected = results.filter((result) => result.status === 'rejected');
+    const wallet = await prisma.client.wallet.findUniqueOrThrow({
+      where: { userId: user.id },
+    });
+    const entries = await prisma.client.ledgerEntry.findMany({
+      where: { walletId: wallet.id },
+    });
+    const transactions = await prisma.client.transaction.findMany({
+      where: { walletId: wallet.id },
+    });
+    const activityCount = await prisma.client.activityLog.count({
+      where: { walletId: wallet.id },
+    });
+
+    expect(fulfilled).toHaveLength(5);
+    expect(rejected).toHaveLength(3);
+    expect(
+      rejected.every(
+        (result) =>
+          result.status === 'rejected' &&
+          result.reason instanceof Error &&
+          'status' in result.reason &&
+          result.reason.status === 400,
+      ),
+    ).toBe(true);
+    expect(wallet.balanceInPaise).toBe(0n);
+    expect(entries.reduce((sum, entry) => sum + entry.delta, 0n)).toBe(0n);
+    expect(entries.every((entry) => entry.resultingBalance >= 0n)).toBe(true);
+    expect(transactions).toHaveLength(6);
+    expect(activityCount).toBe(6);
   });
 });
