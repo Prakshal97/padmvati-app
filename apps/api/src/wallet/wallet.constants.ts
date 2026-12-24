@@ -1,0 +1,1 @@
+export const MAX_MOCK_CREDIT_IN_PAISE = 10_000_000;
