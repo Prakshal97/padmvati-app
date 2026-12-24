@@ -21,6 +21,7 @@ model User {
   createdAt DateTime @default(now())
   isActive   Boolean   @default(true)
   wallet    Wallet?
+  retailerProfile RetailerProfile?
 }
 
 model OtpCode {
@@ -103,4 +104,21 @@ model ActivityLog {
 
   @@index([walletId, createdAt])
   @@index([transactionId])
+}
+
+enum KycStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+model RetailerProfile {
+  id        String    @id @default(uuid())
+  userId    String    @unique
+  shopName  String
+  address   String
+  kycStatus KycStatus @default(PENDING)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  user      User      @relation(fields: [userId], references: [id])
 }
