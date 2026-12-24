@@ -11,8 +11,8 @@ import {
   ShieldCheck,
   Smartphone,
 } from 'lucide-react';
-import { ApiError, requestOtp, verifyOtp } from '@/lib/api';
-import { hasActiveSession, setAccessToken } from '@/lib/auth';
+import { ApiError, fetchCurrentUser, requestOtp, verifyOtp } from '@/lib/api';
+import { clearAccessToken, getAccessToken, setAccessToken } from '@/lib/auth';
 import { BrandMark } from './BrandMark';
 
 type LoginStep = 'phone' | 'otp';
@@ -31,11 +31,30 @@ export function LoginForm() {
   const [checkingSession, setCheckingSession] = useState(true);
 
   useEffect(() => {
-    if (hasActiveSession()) {
-      router.replace('/dashboard');
+    const token = getAccessToken();
+    if (!token) {
+      setCheckingSession(false);
       return;
     }
-    setCheckingSession(false);
+
+    const controller = new AbortController();
+    fetchCurrentUser(token, controller.signal)
+      .then(() => {
+        if (!controller.signal.aborted) {
+          router.replace('/dashboard');
+        }
+      })
+      .catch((error) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        if (error instanceof ApiError && (error.status === 401 || error.status === 404)) {
+          clearAccessToken();
+        }
+        setCheckingSession(false);
+      });
+
+    return () => controller.abort();
   }, [router]);
 
   function handlePhoneChange(value: string) {
@@ -47,7 +66,7 @@ export function LoginForm() {
   }
 
   function handleOtpChange(value: string) {
-    const sanitized = value.replace(/\s/g, '').slice(0, 10);
+    const sanitized = value.replace(/\s/g, '').slice(0, 6);
     setOtp(sanitized);
     if (errorMessage) {
       setErrorMessage(null);
@@ -56,6 +75,10 @@ export function LoginForm() {
 
   async function handleRequestOtp(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isSubmitting || isResending) {
+      return;
+    }
+
     setErrorMessage(null);
     setStatusMessage(null);
 
@@ -70,7 +93,7 @@ export function LoginForm() {
       setStep('otp');
       setOtp('');
       setStatusMessage(
-        `${response.message}. OTP delivery is currently stubbed in this backend environment — SMS is not sent automatically.`,
+        `${response.message}. Enter the 6-digit OTP to continue (expires in 5 minutes). In local development, check the API server logs for the code.`,
       );
     } catch (error) {
       setErrorMessage(
@@ -84,6 +107,10 @@ export function LoginForm() {
   }
 
   async function handleResendOtp() {
+    if (isSubmitting || isResending) {
+      return;
+    }
+
     if (!PHONE_PATTERN.test(phone)) {
       setStep('phone');
       setErrorMessage('Please enter a valid 10-digit mobile number.');
@@ -95,8 +122,9 @@ export function LoginForm() {
     setIsResending(true);
     try {
       const response = await requestOtp({ phone });
+      setOtp('');
       setStatusMessage(
-        `${response.message}. OTP delivery is currently stubbed in this backend environment — SMS is not sent automatically.`,
+        `${response.message}. A new 6-digit OTP has been generated (expires in 5 minutes). In local development, check the API server logs for the code.`,
       );
     } catch (error) {
       setErrorMessage(
@@ -111,6 +139,10 @@ export function LoginForm() {
 
   async function handleVerifyOtp(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isSubmitting || isResending) {
+      return;
+    }
+
     setErrorMessage(null);
 
     const trimmedOtp = otp.trim();
@@ -125,11 +157,14 @@ export function LoginForm() {
       setAccessToken(response.accessToken);
       router.replace('/dashboard');
     } catch (error) {
-      setErrorMessage(
+      const fallback = 'Unable to verify OTP right now. Please try again.';
+      const message =
         error instanceof ApiError
-          ? error.message
-          : 'Unable to verify OTP right now. Please try again.',
-      );
+          ? error.status === 400 && error.message === 'Invalid phone number or OTP'
+            ? 'Invalid or expired OTP. Please double-check the code or request a new OTP.'
+            : error.message
+          : fallback;
+      setErrorMessage(message);
     } finally {
       setIsSubmitting(false);
     }
@@ -277,7 +312,7 @@ export function LoginForm() {
                     </>
                   ) : (
                     <>
-                      Request OTP
+                      Get OTP
                       <ArrowRight className="h-4 w-4" aria-hidden="true" />
                     </>
                   )}
@@ -331,7 +366,7 @@ export function LoginForm() {
                       Verifying OTP...
                     </>
                   ) : (
-                    'Verify & Sign In'
+                    'Verify OTP'
                   )}
                 </button>
 
