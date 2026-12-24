@@ -39,6 +39,7 @@ Optional overrides:
 - `helpers/test-db.ts`: Live `current_database()` safety check, reset, and user-seeding helpers.
 - `helpers/test-app.ts`: Shared helper booting the real `AppModule` with `main.ts`'s middleware on an ephemeral localhost port, exposing native `fetch` helpers.
 - `app.e2e-spec.ts`: Smoke tests covering `/health`, OTP login success/failure paths, validation, and auth guards.
+- `auth-users.e2e-spec.ts`: Full e2e coverage for OTP authentication, `GET /users` RBAC, and `PATCH /users/:id` activation/deactivation.
 
 ## Design Decisions
 

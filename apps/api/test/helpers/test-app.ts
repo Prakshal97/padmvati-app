@@ -20,6 +20,7 @@ export interface TestAppContext {
   request: (path: string, init?: RequestInit) => Promise<Response>;
   getJson: (path: string, headers?: HeadersInit) => Promise<Response>;
   postJson: (path: string, body: unknown, headers?: HeadersInit) => Promise<Response>;
+  patchJson: (path: string, body: unknown, headers?: HeadersInit) => Promise<Response>;
   close: () => Promise<void>;
 }
 
@@ -91,6 +92,21 @@ export async function createTestApp(options: CreateTestAppOptions = {}): Promise
     });
   };
 
+  const patchJson = async (
+    path: string,
+    body: unknown,
+    headers?: HeadersInit,
+  ): Promise<Response> => {
+    return request(path, {
+      method: 'PATCH',
+      headers: {
+        'content-type': 'application/json',
+        ...headers,
+      },
+      body: JSON.stringify(body),
+    });
+  };
+
   const close = async (): Promise<void> => {
     await app.close();
   };
@@ -102,6 +118,7 @@ export async function createTestApp(options: CreateTestAppOptions = {}): Promise
     request,
     getJson,
     postJson,
+    patchJson,
     close,
   };
 }
