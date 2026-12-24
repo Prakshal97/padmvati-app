@@ -8,6 +8,10 @@ export interface User {
   role: UserRole;
   createdAt?: string;
 }
+export interface AdminUser extends User {
+  createdAt: string;
+  isActive: boolean;
+}
 
 export interface AuthSession {
   accessToken: string;
