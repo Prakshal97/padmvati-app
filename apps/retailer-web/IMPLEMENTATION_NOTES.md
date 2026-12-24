@@ -17,7 +17,7 @@ apps/retailer-web/
 │   └── dashboard/
 │       ├── layout.tsx                 # Shared protected shell wrapper (DashboardLayout)
 │       ├── page.tsx                   # Overview, backend health check, service shortcuts
-│       ├── wallet/page.tsx            # Coming Soon placeholder
+│       ├── wallet/page.tsx            # Real wallet balance & paginated transactions
 │       ├── recharge/page.tsx          # Coming Soon placeholder
 │       ├── dmt/page.tsx               # Coming Soon placeholder
 │       ├── bbps/page.tsx              # Coming Soon placeholder
@@ -30,11 +30,15 @@ apps/retailer-web/
 │   ├── DashboardLayout.tsx            # Backend-validated auth guard + shell layout
 │   ├── Header.tsx                     # Breadcrumb, title, real user profile, logout
 │   ├── LoginForm.tsx                  # Two-step real OTP authentication form
-│   ├── ServicePlaceholder.tsx         # Shared Coming Soon template for 7 service routes
-│   └── Sidebar.tsx                    # Responsive desktop/mobile dark navy navigation
+│   ├── ServicePlaceholder.tsx         # Shared Coming Soon template for 6 service routes
+│   ├── Sidebar.tsx                    # Responsive desktop/mobile dark navy navigation
+│   ├── WalletBalanceCard.tsx          # Wallet balance card with manual Refresh button
+│   ├── WalletDashboard.tsx            # Coordinates wallet balance, history, and pagination
+│   └── WalletTransactionsTable.tsx    # Paginated transaction history table
 ├── lib/
 │   ├── api.ts                         # Centralized API client (NEXT_PUBLIC_API_URL + proxy)
 │   ├── auth.ts                        # localStorage JWT helpers (retailer_access_token)
+│   ├── format.ts                      # BigInt-safe INR (₹) and date/time formatters
 │   └── services.ts                    # Navigation and service route metadata
 ├── public/
 ├── .env.example
@@ -146,7 +150,72 @@ Behaviour:
 - **SMS delivery:** The backend generates and stores real 6-digit OTPs in PostgreSQL, but logs them to the server console instead of sending SMS messages in development.
 - **Role restriction:** The backend accepts any active user (`RETAILER` or `ADMIN`) on `/auth/verify-otp`; no frontend role-blocking rule was added since it was not specified.
 - **Root ESLint convention:** The backend README documents root-only ESLint configuration; `apps/retailer-web/eslint.config.mjs` remains local to keep root config files unmodified.
-- **No business module functionality:** All seven service pages remain "Coming Soon" placeholders.
+- **No business module functionality:** All six remaining service pages (`Recharge`, `DMT`, `BBPS`, `AEPS`, `Reports`, `Transaction History`) remain "Coming Soon" placeholders.
+
+## Wallet Dashboard Integration
+
+Replaced the `/dashboard/wallet` placeholder with a read-only Wallet Dashboard (`components/WalletDashboard.tsx`, `WalletBalanceCard.tsx`, `WalletTransactionsTable.tsx`). No wallet top-up, withdrawal, transfer, or ledger-write functionality is implemented.
+
+### 1. Balance Endpoint (`GET /wallet/me/balance`)
+- **Auth:** `Authorization: Bearer <retailer_access_token>` (via `JwtAuthGuard`).
+- **Response (`200 OK`):**
+  ```json
+  {
+    "balanceInPaise": "100050",
+    "balanceInRupees": "1000.50"
+  }
+  ```
+- **Formatting:** Formatted as Indian Rupees (`₹`) using `BigInt` arithmetic and `Intl.NumberFormat('en-IN')` in `lib/format.ts` (avoids floating-point precision errors).
+- **Missing wallet (`404`):** When no `Wallet` row exists yet for the user, the backend throws `404 Wallet not found`. The UI displays `"Wallet not initialized"` without logging the user out or fabricating a `₹0.00` balance.
+
+### 2. Transaction History Endpoint (`GET /wallet/me/transactions`)
+- **Auth:** `Authorization: Bearer <retailer_access_token>`.
+- **Query parameters** (from `TransactionHistoryQueryDto`):
+  - `page` — integer `>= 1` (default `1`)
+  - `limit` — integer `1..100` (default `10`; UI offers `10`, `20`, `50`)
+- **Sort order:** `createdAt DESC, id DESC`.
+- **Response (`200 OK`):**
+  ```json
+  {
+    "data": [
+      {
+        "id": "uuid",
+        "type": "RECHARGE | BBPS | DMT | AEPS | MOCK_CREDIT",
+        "status": "INITIATED | PENDING | SUCCESS | FAILED | REVERSED",
+        "amountInPaise": "50000",
+        "description": "string | null",
+        "createdAt": "2026-12-24T11:45:00.000Z"
+      }
+    ],
+    "pagination": {
+      "currentPage": 1,
+      "pageSize": 10,
+      "totalRecords": 25,
+      "totalPages": 3
+    }
+  }
+  ```
+- **Displayed fields:** Transaction ID (shortened with full UUID in `title`), Type badge, Description (`—` when `null`), Status badge (`SUCCESS`, `PENDING`, `INITIATED`, `FAILED`, `REVERSED`), Amount formatted in `₹`, and localized `en-IN` Date & Time.
+- **Note on Credit/Debit direction:** The backend `TransactionHistoryItem` does **not** return a `direction` (`CREDIT`/`DEBIT`) field. Only `MOCK_CREDIT` is styled with an emerald `+` credit indicator; other types (`RECHARGE`, `BBPS`, `DMT`, `AEPS`) stay neutral rather than guessing direction.
+
+### 3. Pagination & Refresh Behaviour
+- Server-side pagination requests `GET /wallet/me/transactions?page=<n>&limit=<size>` whenever the page or rows-per-page selector changes (changing `limit` resets `page` to `1`).
+- **Previous** is disabled on page `1` or while loading; **Next** is disabled when `totalPages === 0`, on the last page, or while loading.
+- Manual **Refresh** button on the balance card prevents duplicate in-flight requests via `balanceInFlightRef` + `disabled` state and updates the displayed balance and `"Updated at"` timestamp on success.
+- Balance also refreshes automatically when the browser tab becomes visible again (`visibilitychange`).
+
+### 4. Loading, Error & Empty States
+- Balance card: loading spinner, uninitialized wallet (`404`), initial error banner, inline refresh-failure message (preserves previously loaded balance), and live-updated INR figure.
+- Transactions table: loading spinner, overlay during page switches, `"No wallet found"` (`404`), `"No transactions yet"` (`data: []`), error state with **Retry**, and `401` redirects to `/login` after clearing `retailer_access_token`.
+
+### 5. Wallet Verification Results & Limitations
+- `GET /api/wallet/me/balance` (no token) → `401`
+- `GET /api/wallet/me/transactions?page=1&limit=10` (no token) → `401`
+- `GET /api/wallet/me/balance` (valid JWT for seeded `8888888888`) → `404` (no wallet row exists yet)
+- `GET /api/wallet/me/transactions?page=1&limit=10` (valid JWT for seeded `8888888888`) → `404` (no wallet row exists yet)
+- `GET /dashboard/wallet` → `200 OK`
+- **Limitation:** Live multi-page pagination and populated balance/transaction rendering could **not** be verified against the seeded database because the seeded retailer (`8888888888`) has no initialized `Wallet` or `Transaction` records yet. No fake transactions or mock-credit top-up UI were added to work around this.
+- **Browser check:** Interactive browser click-through was not automated because Chrome remote debugging (`DevToolsActivePort`) was unavailable on this machine.
 
 ## Manual Verification Results
 
