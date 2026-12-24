@@ -79,13 +79,9 @@ export function WalletBalanceCard({
               </p>
             ) : null}
 
-            <p className="text-xs text-slate-500">
-              Source:{' '}
-              <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-600">
-                GET /wallet/me/balance
-              </code>
-              {lastUpdatedAt ? <span className="ml-2">Updated at {lastUpdatedAt}</span> : null}
-            </p>
+            {lastUpdatedAt ? (
+              <p className="text-xs text-slate-500">Last updated at {lastUpdatedAt}</p>
+            ) : null}
           </div>
         </div>
 
