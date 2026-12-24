@@ -138,7 +138,11 @@ async function apiRequest<T>(
   const data = await parseJsonSafe(response);
 
   if (!response.ok) {
-    const fallback = `Request failed with status ${response.status}.`;
+    const isProxyUnreachable =
+      data === null && (response.status === 500 || response.status === 502 || response.status === 503 || response.status === 504);
+    const fallback = isProxyUnreachable
+      ? 'Unable to reach the backend service. Please verify the API server is running.'
+      : `Request failed with status ${response.status}.`;
     throw new ApiError(extractErrorMessage(data, fallback), response.status);
   }
 
@@ -222,6 +226,12 @@ export async function verifyOtp(
     isVerifyOtpResponse,
     'Unexpected response received while verifying OTP.',
   );
+}
+
+export function getAuthHeaders(token: string): Record<string, string> {
+  return {
+    Authorization: `Bearer ${token}`,
+  };
 }
 
 export async function fetchCurrentUser(
