@@ -48,6 +48,41 @@ export interface UserProfile {
   createdAt: string;
 }
 
+export interface WalletBalanceResponse {
+  balanceInPaise: string;
+  balanceInRupees: string;
+}
+
+export type WalletTransactionType = 'RECHARGE' | 'BBPS' | 'DMT' | 'AEPS' | 'MOCK_CREDIT';
+
+export type WalletTransactionStatus = 'INITIATED' | 'PENDING' | 'SUCCESS' | 'FAILED' | 'REVERSED';
+
+export interface WalletTransactionItem {
+  id: string;
+  type: WalletTransactionType;
+  status: WalletTransactionStatus;
+  amountInPaise: string;
+  description: string | null;
+  createdAt: string;
+}
+
+export interface WalletPagination {
+  currentPage: number;
+  pageSize: number;
+  totalRecords: number;
+  totalPages: number;
+}
+
+export interface WalletTransactionsResponse {
+  data: WalletTransactionItem[];
+  pagination: WalletPagination;
+}
+
+export interface FetchWalletTransactionsParams {
+  page: number;
+  limit: number;
+}
+
 export class ApiError extends Error {
   readonly status: number;
 
@@ -195,6 +230,76 @@ function isUserProfile(data: unknown): data is UserProfile {
   );
 }
 
+const VALID_TRANSACTION_TYPES = new Set<WalletTransactionType>([
+  'RECHARGE',
+  'BBPS',
+  'DMT',
+  'AEPS',
+  'MOCK_CREDIT',
+]);
+
+const VALID_TRANSACTION_STATUSES = new Set<WalletTransactionStatus>([
+  'INITIATED',
+  'PENDING',
+  'SUCCESS',
+  'FAILED',
+  'REVERSED',
+]);
+
+function isWalletBalanceResponse(data: unknown): data is WalletBalanceResponse {
+  if (typeof data !== 'object' || data === null) {
+    return false;
+  }
+  const candidate = data as Record<string, unknown>;
+  return (
+    typeof candidate.balanceInPaise === 'string' &&
+    /^-?\d+$/.test(candidate.balanceInPaise) &&
+    typeof candidate.balanceInRupees === 'string'
+  );
+}
+
+function isWalletTransactionItem(data: unknown): data is WalletTransactionItem {
+  if (typeof data !== 'object' || data === null) {
+    return false;
+  }
+  const candidate = data as Record<string, unknown>;
+  return (
+    typeof candidate.id === 'string' &&
+    typeof candidate.type === 'string' &&
+    VALID_TRANSACTION_TYPES.has(candidate.type as WalletTransactionType) &&
+    typeof candidate.status === 'string' &&
+    VALID_TRANSACTION_STATUSES.has(candidate.status as WalletTransactionStatus) &&
+    typeof candidate.amountInPaise === 'string' &&
+    /^-?\d+$/.test(candidate.amountInPaise) &&
+    (candidate.description === null || typeof candidate.description === 'string') &&
+    typeof candidate.createdAt === 'string'
+  );
+}
+
+function isWalletTransactionsResponse(data: unknown): data is WalletTransactionsResponse {
+  if (typeof data !== 'object' || data === null) {
+    return false;
+  }
+  const candidate = data as Record<string, unknown>;
+  if (!Array.isArray(candidate.data) || !candidate.data.every(isWalletTransactionItem)) {
+    return false;
+  }
+  if (typeof candidate.pagination !== 'object' || candidate.pagination === null) {
+    return false;
+  }
+  const pagination = candidate.pagination as Record<string, unknown>;
+  return (
+    typeof pagination.currentPage === 'number' &&
+    Number.isInteger(pagination.currentPage) &&
+    typeof pagination.pageSize === 'number' &&
+    Number.isInteger(pagination.pageSize) &&
+    typeof pagination.totalRecords === 'number' &&
+    Number.isInteger(pagination.totalRecords) &&
+    typeof pagination.totalPages === 'number' &&
+    Number.isInteger(pagination.totalPages)
+  );
+}
+
 export async function checkHealth(signal?: AbortSignal): Promise<HealthResponse> {
   return apiRequest<HealthResponse>(
     '/health',
@@ -243,5 +348,35 @@ export async function fetchCurrentUser(
     { method: 'GET', token, signal },
     isUserProfile,
     'Unexpected response received while loading user profile.',
+  );
+}
+
+export async function fetchWalletBalance(
+  token: string,
+  signal?: AbortSignal,
+): Promise<WalletBalanceResponse> {
+  return apiRequest<WalletBalanceResponse>(
+    '/wallet/me/balance',
+    { method: 'GET', token, signal },
+    isWalletBalanceResponse,
+    'Unexpected response received while loading wallet balance.',
+  );
+}
+
+export async function fetchWalletTransactions(
+  token: string,
+  params: FetchWalletTransactionsParams,
+  signal?: AbortSignal,
+): Promise<WalletTransactionsResponse> {
+  const searchParams = new URLSearchParams({
+    page: String(params.page),
+    limit: String(params.limit),
+  });
+
+  return apiRequest<WalletTransactionsResponse>(
+    `/wallet/me/transactions?${searchParams.toString()}`,
+    { method: 'GET', token, signal },
+    isWalletTransactionsResponse,
+    'Unexpected response received while loading wallet transactions.',
   );
 }
