@@ -74,3 +74,24 @@ Verify against the running API (and add/run e2e tests in `apps/api/test/`):
 | #   | Area | Severity (`Blocker` / `Major` / `Minor`) | Steps to Reproduce | Expected vs. Actual | Status |
 | --- | ---- | ---------------------------------------- | ------------------ | ------------------- | ------ |
 | 1   |      |                                          |                    |                     |        |
+
+---
+
+## 8. Completed Feature Checklists
+
+### Auth & User Management (`apps/api/test/auth-users.e2e-spec.ts`)
+
+- **Verdict**: `PASS`
+- **Database**: `padmavati_test` (migrated with all current Prisma migrations, isolated from `padmavati_dev`)
+- **Automated e2e checks verified**:
+  - [x] `POST /auth/request-otp` → `POST /auth/verify-otp` with the generated 6-digit OTP returns `200` and a usable Bearer JWT (`GET /users/me` returns `200` with matching `id`, `phone`, `name`, `role`, `createdAt`).
+  - [x] `POST /auth/verify-otp` with a wrong OTP code returns `400` (`Invalid phone number or OTP`) and leaves the valid OTP unconsumed.
+  - [x] `POST /auth/verify-otp` with an expired OTP returns `400` (`Invalid phone number or OTP`).
+  - [x] Requesting a second OTP for the same phone invalidates the previous unconsumed OTP.
+  - [x] Missing or tampered Bearer tokens on `GET /users/me` return `401`.
+  - [x] `GET /users` returns `401` when unauthenticated, `403` for a `RETAILER`, and `200` with the user list (`isActive` included, ordered by `createdAt`) for an `ADMIN`.
+  - [x] `PATCH /users/:id` returns `401` when unauthenticated and `403` for a `RETAILER` (target user remains active in DB).
+  - [x] `PATCH /users/:id` with `{ isActive: false }` by an `ADMIN` returns `200`, persists `isActive: false`, immediately invalidates the user's existing JWT (`GET /users/me` → `401`), prevents new OTPs from being generated, and rejects even a pre-existing unexpired OTP (`400`).
+  - [x] `PATCH /users/:id` with `{ isActive: true }` by an `ADMIN` reactivates the user and restores OTP login.
+  - [x] Self-deactivation (`PATCH /users/<adminId>` `{ isActive: false }`) is rejected with `400` and leaves the admin active.
+  - [x] Unknown user ID returns `404`; non-boolean `isActive` payload returns `400` via `ValidationPipe`.

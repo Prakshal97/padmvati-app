@@ -31,6 +31,11 @@ export async function assertConnectedToTestDatabase(prisma: PrismaService): Prom
 export async function resetTestDatabase(prisma: PrismaService): Promise<void> {
   await assertConnectedToTestDatabase(prisma);
 
+  await prisma.client.activityLog.deleteMany();
+  await prisma.client.ledgerEntry.deleteMany();
+  await prisma.client.transaction.deleteMany();
+  await prisma.client.wallet.deleteMany();
+  await prisma.client.retailerProfile.deleteMany();
   await prisma.client.otpCode.deleteMany();
   await prisma.client.user.deleteMany();
 }
