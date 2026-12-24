@@ -1,4 +1,9 @@
-import type { AdminUser } from '@/types';
+import type {
+  AdminUser,
+  KycStatus,
+  RetailerProfile,
+  RetailerWithUser,
+} from '@/types';
 import { API_BASE_URL } from './config';
 
 async function apiRequest<T>(
@@ -86,5 +91,35 @@ export async function updateUserStatus(
       Authorization: `Bearer ${accessToken}`,
     },
     body: JSON.stringify({ isActive }),
+  });
+}
+
+export async function getRetailers(
+  accessToken: string,
+  kycStatus?: KycStatus
+): Promise<RetailerWithUser[]> {
+  const query = kycStatus
+    ? `?kycStatus=${kycStatus}`
+    : '';
+
+  return apiRequest<RetailerWithUser[]>(`/retailers${query}`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+}
+
+export async function updateRetailerKyc(
+  id: string,
+  kycStatus: Exclude<KycStatus, 'PENDING'>,
+  accessToken: string
+): Promise<RetailerProfile> {
+  return apiRequest<RetailerProfile>(`/retailers/${id}/kyc`, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({ kycStatus }),
   });
 }

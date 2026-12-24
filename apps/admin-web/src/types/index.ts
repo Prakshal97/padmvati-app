@@ -26,3 +26,22 @@ export type ConnectionStatus =
   | 'checking'
   | 'connected'
   | 'disconnected';
+
+export type KycStatus = 'PENDING' | 'VERIFIED' | 'REJECTED';
+
+export interface RetailerProfile {
+  id: string;
+  userId: string;
+  shopName: string;
+  address: string;
+  kycStatus: KycStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RetailerWithUser extends RetailerProfile {
+  user: {
+    name: string;
+    phone: string;
+  };
+}
