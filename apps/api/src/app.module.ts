@@ -2,6 +2,7 @@ import path from 'node:path';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AuthModule } from './auth/auth.module';
+import { CommissionModule } from './commission/commission.module';
 import { HealthModule } from './health/health.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { RetailersModule } from './retailers/retailers.module';
@@ -19,6 +20,7 @@ import { WalletModule } from './wallet/wallet.module';
     AuthModule,
     UsersModule,
     RetailersModule,
+    CommissionModule,
     WalletModule,
   ],
 })
