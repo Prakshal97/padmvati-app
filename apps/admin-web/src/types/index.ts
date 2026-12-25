@@ -45,3 +45,38 @@ export interface RetailerWithUser extends RetailerProfile {
     phone: string;
   };
 }
+
+export type CommissionType = 'PERCENTAGE' | 'FIXED' | 'SLAB';
+
+export type ServiceType = 'RECHARGE' | 'BBPS' | 'DMT' | 'AEPS';
+
+export interface FixedSlab {
+  fromPaise: number;
+  toPaise: number | null;
+  kind: 'FIXED';
+  amountPaise: number;
+}
+
+export interface PercentageSlab {
+  fromPaise: number;
+  toPaise: number | null;
+  kind: 'PERCENTAGE';
+  percent: number;
+}
+
+export type CommissionSlab = FixedSlab | PercentageSlab;
+
+export type CommissionRuleValue =
+  | { percent: number }
+  | { amountPaise: number }
+  | { slabs: CommissionSlab[] };
+
+export interface CommissionRule {
+  id: string;
+  serviceType: ServiceType;
+  type: CommissionType;
+  value: CommissionRuleValue;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
