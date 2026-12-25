@@ -22,6 +22,10 @@ export interface MockCreditResult extends PostedLedgerTransaction {
   balanceInRupees: string;
 }
 
+export interface AppliedWalletTransaction extends PostedLedgerTransaction {
+  status: 'SUCCESS';
+}
+
 export interface TransactionHistoryItem {
   id: string;
   type: WalletTransactionType;
@@ -87,7 +91,9 @@ export class WalletService {
     );
 
     return {
-      ...posted,
+      transactionId: posted.transactionId,
+      amountInPaise: posted.amountInPaise,
+      balanceInPaise: posted.balanceInPaise,
       balanceInRupees: formatPaiseAsRupees(BigInt(posted.balanceInPaise)),
     };
   }
@@ -97,7 +103,7 @@ export class WalletService {
     type: WalletTransactionType,
     amountInPaise: bigint,
     direction: 'CREDIT' | 'DEBIT',
-  ): Promise<PostedLedgerTransaction> {
+  ): Promise<AppliedWalletTransaction> {
     if (typeof amountInPaise !== 'bigint' || amountInPaise <= 0n) {
       throw new BadRequestException('amountInPaise must be a positive integer');
     }
@@ -107,7 +113,7 @@ export class WalletService {
     }
 
     try {
-      return await this.ledgerService.post({
+      const posted = await this.ledgerService.post({
         userId,
         type,
         status: 'SUCCESS',
@@ -119,6 +125,7 @@ export class WalletService {
             : `${direction === 'CREDIT' ? 'Credit' : 'Debit'}: ${type}`,
         action: type === 'MOCK_CREDIT' ? 'MOCK_CREDIT' : `${direction}_${type}`,
       });
+      return { ...posted, status: 'SUCCESS' };
     } catch (error) {
       if (error instanceof BadRequestException || error instanceof NotFoundException) {
         throw error;
