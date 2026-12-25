@@ -1,11 +1,16 @@
 import { ValidationPipe } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { ConfigModule } from '@nestjs/config';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { JwtService } from '@nestjs/jwt';
 import { Role, type User } from '@padmavati/database';
 import type { INestApplication } from '@nestjs/common';
-import { AppModule } from '../app.module';
+import { AuthModule } from '../auth/auth.module';
 import { LedgerService } from '../ledger/ledger.service';
+import { PrismaModule } from '../prisma/prisma.module';
 import { PrismaService } from '../prisma/prisma.service';
+import { WalletModule } from './wallet.module';
 import { WalletService } from './wallet.service';
 
 const integrationDescribe = process.env.WALLET_INTEGRATION_TESTS === '1' ? describe : describe.skip;
@@ -34,6 +39,38 @@ interface TransactionHistoryResult {
   };
 }
 
+const SERVICE_CASES = [
+  {
+    path: 'recharge',
+    type: 'RECHARGE',
+    amountInPaise: 1000,
+    body: {
+      operator: 'Jio',
+      phoneNumber: '9876543210',
+      amountInPaise: 1000,
+    },
+    responseFields: { operator: 'Jio', phoneNumber: '9876543210' },
+  },
+  {
+    path: 'bbps',
+    type: 'BBPS',
+    amountInPaise: 1200,
+    body: { billerId: 'ELECTRICITY_001', amountInPaise: 1200 },
+    responseFields: { billerId: 'ELECTRICITY_001' },
+  },
+  {
+    path: 'dmt',
+    type: 'DMT',
+    amountInPaise: 1500,
+    body: {
+      beneficiaryAccountNumber: '123456789012',
+      beneficiaryIfsc: 'HDFC0001234',
+      amountInPaise: 1500,
+    },
+    responseFields: {},
+  },
+] as const;
+
 integrationDescribe('Wallet API integration', () => {
   let app: INestApplication;
   let prisma: PrismaService;
@@ -45,7 +82,15 @@ integrationDescribe('Wallet API integration', () => {
 
   beforeAll(async () => {
     const module: TestingModule = await Test.createTestingModule({
-      imports: [AppModule],
+      imports: [
+        ConfigModule.forRoot({
+          isGlobal: true,
+          envFilePath: path.resolve(__dirname, '../../../../.env'),
+        }),
+        PrismaModule,
+        AuthModule,
+        WalletModule,
+      ],
     }).compile();
 
     app = module.createNestApplication();
@@ -76,6 +121,10 @@ integrationDescribe('Wallet API integration', () => {
         await prisma.client.wallet.delete({ where: { id: wallet.id } });
       }
 
+      await prisma.client.$executeRaw`
+        DELETE FROM "RetailerProfile"
+        WHERE "userId" = ${user.id}
+      `;
       await prisma.client.user.delete({ where: { id: user.id } });
     }
   });
@@ -100,6 +149,33 @@ integrationDescribe('Wallet API integration', () => {
     return { user, token };
   }
 
+  async function createVerifiedRetailer(): Promise<{ user: User; token: string }> {
+    const authenticatedUser = await createAuthenticatedUser();
+    await prisma.client.$executeRaw`
+      INSERT INTO "RetailerProfile"
+        ("id", "userId", "shopName", "address", "kycStatus", "createdAt", "updatedAt")
+      VALUES
+        (${randomUUID()}, ${authenticatedUser.user.id}, 'Integration Retailer',
+         'Test address', 'VERIFIED'::"KycStatus", NOW(), NOW())
+    `;
+    return authenticatedUser;
+  }
+
+  async function postService(
+    path: string,
+    token: string | undefined,
+    body: unknown,
+  ): Promise<Response> {
+    return fetch(`${baseUrl}/services/${path}`, {
+      method: 'POST',
+      headers: {
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+  }
+
   it('rejects unauthenticated balance and credit requests', async () => {
     const balanceResponse = await fetch(`${baseUrl}/wallet/me/balance`);
     const creditResponse = await fetch(`${baseUrl}/wallet/me/mock-credit`, {
@@ -112,6 +188,208 @@ integrationDescribe('Wallet API integration', () => {
     expect(balanceResponse.status).toBe(401);
     expect(creditResponse.status).toBe(401);
     expect(transactionsResponse.status).toBe(401);
+  });
+
+  it.each(SERVICE_CASES)('rejects unauthenticated $path requests', async (serviceCase) => {
+    const response = await postService(serviceCase.path, undefined, serviceCase.body);
+    expect(response.status).toBe(401);
+  });
+
+  it.each(SERVICE_CASES)(
+    'rejects $path without a retailer profile and performs no debit',
+    async (serviceCase) => {
+      const { user, token } = await createAuthenticatedUser();
+      await walletService.applyTransaction(user.id, 'MOCK_CREDIT', 5000n, 'CREDIT');
+
+      const response = await postService(serviceCase.path, token, serviceCase.body);
+      const wallet = await prisma.client.wallet.findUniqueOrThrow({
+        where: { userId: user.id },
+      });
+
+      expect(response.status).toBe(403);
+      await expect(
+        prisma.client.transaction.count({ where: { walletId: wallet.id } }),
+      ).resolves.toBe(1);
+      await expect(
+        prisma.client.ledgerEntry.aggregate({
+          where: { walletId: wallet.id },
+          _sum: { delta: true },
+        }),
+      ).resolves.toMatchObject({ _sum: { delta: 5000n } });
+      await expect(
+        prisma.client.activityLog.count({ where: { walletId: wallet.id } }),
+      ).resolves.toBe(1);
+    },
+  );
+
+  it.each(SERVICE_CASES)(
+    'rejects $path with pending KYC and performs no debit',
+    async (serviceCase) => {
+      const { user, token } = await createAuthenticatedUser();
+      await prisma.client.$executeRaw`
+        INSERT INTO "RetailerProfile"
+          ("id", "userId", "shopName", "address", "kycStatus", "createdAt", "updatedAt")
+        VALUES
+          (${randomUUID()}, ${user.id}, 'Pending Retailer',
+           'Test address', 'PENDING'::"KycStatus", NOW(), NOW())
+      `;
+      await walletService.applyTransaction(user.id, 'MOCK_CREDIT', 5000n, 'CREDIT');
+
+      const response = await postService(serviceCase.path, token, serviceCase.body);
+      const wallet = await prisma.client.wallet.findUniqueOrThrow({
+        where: { userId: user.id },
+      });
+
+      expect(response.status).toBe(403);
+      await expect(
+        prisma.client.transaction.count({ where: { walletId: wallet.id } }),
+      ).resolves.toBe(1);
+      await expect(
+        prisma.client.ledgerEntry.aggregate({
+          where: { walletId: wallet.id },
+          _sum: { delta: true },
+        }),
+      ).resolves.toMatchObject({ _sum: { delta: 5000n } });
+      await expect(
+        prisma.client.activityLog.count({ where: { walletId: wallet.id } }),
+      ).resolves.toBe(1);
+    },
+  );
+
+  it.each(SERVICE_CASES)(
+    'processes $path through the shared debit pipeline for verified KYC',
+    async (serviceCase) => {
+      const { user, token } = await createVerifiedRetailer();
+      await walletService.applyTransaction(user.id, 'MOCK_CREDIT', 5000n, 'CREDIT');
+
+      const response = await postService(serviceCase.path, token, serviceCase.body);
+      const result = (await response.json()) as {
+        success: boolean;
+        message: string;
+        data: {
+          transactionId: string;
+          type: string;
+          amountInPaise: number;
+          status: string;
+          operator?: string;
+          phoneNumber?: string;
+          billerId?: string;
+        };
+      };
+      const wallet = await prisma.client.wallet.findUniqueOrThrow({
+        where: { userId: user.id },
+      });
+      const transaction = await prisma.client.transaction.findUniqueOrThrow({
+        where: { id: result.data.transactionId },
+      });
+      const ledgerEntry = await prisma.client.ledgerEntry.findUniqueOrThrow({
+        where: { transactionId: transaction.id },
+      });
+      const activity = await prisma.client.activityLog.findFirstOrThrow({
+        where: { transactionId: transaction.id },
+      });
+      const historyResponse = await fetch(`${baseUrl}/wallet/me/transactions`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      const history = (await historyResponse.json()) as TransactionHistoryResult;
+
+      expect(response.status).toBe(201);
+      expect(result.success).toBe(true);
+      expect(result.data).toMatchObject({
+        transactionId: transaction.id,
+        type: serviceCase.type,
+        amountInPaise: serviceCase.amountInPaise,
+        status: 'SUCCESS',
+        ...serviceCase.responseFields,
+      });
+      expect(transaction.type).toBe(serviceCase.type);
+      expect(transaction.amountInPaise).toBe(BigInt(serviceCase.amountInPaise));
+      expect(ledgerEntry.delta).toBe(-BigInt(serviceCase.amountInPaise));
+      expect(ledgerEntry.resultingBalance).toBe(5000n - BigInt(serviceCase.amountInPaise));
+      expect(wallet.balanceInPaise).toBe(ledgerEntry.resultingBalance);
+      expect(activity.action).toBe(`DEBIT_${serviceCase.type}`);
+      expect(historyResponse.status).toBe(200);
+      expect(history.data).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            id: transaction.id,
+            type: serviceCase.type,
+            amountInPaise: String(serviceCase.amountInPaise),
+            status: 'SUCCESS',
+          }),
+        ]),
+      );
+    },
+  );
+
+  it.each(SERVICE_CASES)(
+    'rejects $path overdraw without partial transaction records',
+    async (serviceCase) => {
+      const { user, token } = await createVerifiedRetailer();
+      await walletService.applyTransaction(user.id, 'MOCK_CREDIT', 1000n, 'CREDIT');
+
+      const response = await postService(serviceCase.path, token, {
+        ...serviceCase.body,
+        amountInPaise: 1001,
+      });
+      const wallet = await prisma.client.wallet.findUniqueOrThrow({
+        where: { userId: user.id },
+      });
+
+      expect(response.status).toBe(400);
+      await expect(
+        prisma.client.transaction.count({ where: { walletId: wallet.id } }),
+      ).resolves.toBe(1);
+      await expect(
+        prisma.client.ledgerEntry.aggregate({
+          where: { walletId: wallet.id },
+          _sum: { delta: true },
+        }),
+      ).resolves.toMatchObject({ _sum: { delta: 1000n } });
+      await expect(
+        prisma.client.activityLog.count({ where: { walletId: wallet.id } }),
+      ).resolves.toBe(1);
+    },
+  );
+
+  it.each([
+    {
+      path: 'recharge',
+      body: { operator: '', phoneNumber: '12345', amountInPaise: 0 },
+    },
+    {
+      path: 'recharge',
+      body: { phoneNumber: '9876543210', amountInPaise: -1 },
+    },
+    { path: 'bbps', body: { billerId: '', amountInPaise: 1 } },
+    { path: 'bbps', body: { billerId: 'BILLER', amountInPaise: -1 } },
+    {
+      path: 'dmt',
+      body: {
+        beneficiaryAccountNumber: '12345',
+        beneficiaryIfsc: 'INVALID',
+        amountInPaise: 1,
+      },
+    },
+    {
+      path: 'dmt',
+      body: {
+        beneficiaryAccountNumber: '123456789',
+        beneficiaryIfsc: 'HDFC0001234',
+        amountInPaise: 0,
+      },
+    },
+  ])('rejects invalid $path request fields before creating a transaction', async (testCase) => {
+    const { user, token } = await createVerifiedRetailer();
+    const response = await postService(testCase.path, token, testCase.body);
+
+    expect(response.status).toBe(400);
+    await expect(
+      prisma.client.wallet.findUnique({ where: { userId: user.id } }),
+    ).resolves.toBeNull();
+    await expect(
+      prisma.client.transaction.count({ where: { wallet: { is: { userId: user.id } } } }),
+    ).resolves.toBe(0);
   });
 
   it('returns 404 for an authenticated user without a wallet', async () => {
