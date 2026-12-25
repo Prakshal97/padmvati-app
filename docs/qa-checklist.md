@@ -41,7 +41,23 @@ Verify against the running API (and add/run e2e tests in `apps/api/test/`):
 
 ---
 
-## 4. New Page / UI Checklist (`retailer-web` / `admin-web`)
+## 4. Money-Moving Endpoint Checklist (Required for Wallet / AEPS / DMT / BBPS / Settlement)
+
+> A bug in a money-moving endpoint is a **real financial bug** (lost or fabricated money), never cosmetic. Any failure below is an automatic **FAIL**.
+
+- [ ] **Insufficient-balance regression _(MOST CRITICAL)_**: Attempting a debit even `1` paisa above the current balance is rejected (`400` `Insufficient wallet balance`) and changes **nothing** — verify `Wallet.balanceInPaise`, `GET /wallet/me/balance`, `Transaction` count, `LedgerEntry` count, `ActivityLog` count, and `SUM(LedgerEntry.delta)` are all identical before and after the failed attempt.
+- [ ] **Exact-balance boundary**: Debiting the exact remaining balance succeeds and leaves `0` paise (`0.00`), with a matching negative `LedgerEntry`; a subsequent `1`-paisa debit is then rejected.
+- [ ] **Cross-table atomicity on success**: Every successful credit/debit updates `Wallet.balanceInPaise`, creates a `Transaction`, creates a matching `LedgerEntry` (`delta` and `resultingBalance`), and writes an `ActivityLog` entry inside a single DB transaction.
+- [ ] **No negative or non-integer amounts**: `0`, negative numbers, decimals/floats, and values above the configured max are rejected with `400` before creating any wallet or ledger rows.
+- [ ] **Ledger reconciliation**: `SUM(LedgerEntry.delta)` for a wallet always equals `Wallet.balanceInPaise` and `GET /wallet/me/balance`.
+- [ ] **Concurrency / double-spend protection**: Concurrent debits whose sum exceeds the balance cannot both succeed (only the safe subset commits under `Serializable` isolation; final balance never goes negative).
+- [ ] **Exact integer arithmetic**: All money is stored and computed in integer paise (`BigInt`), formatted to rupees only for display — no floating-point math.
+- [ ] **User isolation**: One authenticated user can never read or move funds in another user's wallet.
+- [ ] **Auth & active-account gating**: Unauthenticated (`401`) and deactivated users (`401`) cannot access balances, history, or credit/debit operations.
+
+---
+
+## 5. New Page / UI Checklist (`retailer-web` / `admin-web`)
 
 - [ ] **Loads & routes cleanly**: No 404s, broken links, hydration errors, or uncaught console/network errors.
 - [ ] **Auth gating**: Logged-out users are redirected to login; `RETAILER` cannot access `ADMIN` pages and vice versa.
@@ -52,7 +68,7 @@ Verify against the running API (and add/run e2e tests in `apps/api/test/`):
 
 ---
 
-## 5. Passing vs. Failing Review Criteria
+## 6. Passing vs. Failing Review Criteria
 
 | Verdict             | Criteria                                                                                                                                                                                                                                          |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -62,14 +78,14 @@ Verify against the running API (and add/run e2e tests in `apps/api/test/`):
 
 ---
 
-## 6. Known Baseline Gaps (Track as Features Evolve)
+## 7. Known Baseline Gaps (Track as Features Evolve)
 
 - `apps/api/src/main.ts` currently registers `ValidationPipe` only — `cookie-parser` and a custom global exception filter are not yet added. Update `apps/api/test/helpers/test-app.ts` once they land in `main.ts`.
 - `AuthService.requestOtp` currently logs generated OTPs (`Logger.log`) for local development; ensure production SMS delivery removes OTP values from logs.
 
 ---
 
-## 7. Findings / Defect Log
+## 8. Findings / Defect Log
 
 | #   | Area | Severity (`Blocker` / `Major` / `Minor`) | Steps to Reproduce | Expected vs. Actual | Status |
 | --- | ---- | ---------------------------------------- | ------------------ | ------------------- | ------ |
@@ -77,7 +93,7 @@ Verify against the running API (and add/run e2e tests in `apps/api/test/`):
 
 ---
 
-## 8. Completed Feature Checklists
+## 9. Completed Feature Checklists
 
 ### Auth & User Management (`apps/api/test/auth-users.e2e-spec.ts`)
 
@@ -95,3 +111,19 @@ Verify against the running API (and add/run e2e tests in `apps/api/test/`):
   - [x] `PATCH /users/:id` with `{ isActive: true }` by an `ADMIN` reactivates the user and restores OTP login.
   - [x] Self-deactivation (`PATCH /users/<adminId>` `{ isActive: false }`) is rejected with `400` and leaves the admin active.
   - [x] Unknown user ID returns `404`; non-boolean `isActive` payload returns `400` via `ValidationPipe`.
+
+### Wallet & Transaction Pipeline (`apps/api/test/wallet.e2e-spec.ts`)
+
+- **Verdict**: `PASS`
+- **Database**: `padmavati_test` (isolated from `padmavati_dev`)
+- **Automated e2e checks verified**:
+  - [x] `POST /wallet/me/mock-credit` and `GET /wallet/me/balance` reject unauthenticated requests (`401`).
+  - [x] Invalid `amountInPaise` (`0`, negative, decimal, over `MAX_MOCK_CREDIT_IN_PAISE`) returns `400` and writes zero wallet/transaction/ledger/activity rows.
+  - [x] Successful credit creates/updates `Wallet.balanceInPaise`, creates a `SUCCESS` `MOCK_CREDIT` `Transaction`, a matching positive `LedgerEntry`, and an `ActivityLog` entry; `GET /wallet/me/balance` matches exactly.
+  - [x] Sequential credits accumulate accurately in integer paise and keep `SUM(LedgerEntry.delta)` equal to `Wallet.balanceInPaise`.
+  - [x] **Insufficient-balance regression**: Debit of `balance + 1` paisa via `WalletService.applyTransaction()` fails with `BadRequestException` and leaves `Wallet.balanceInPaise`, `GET /wallet/me/balance`, `Transaction` count, `LedgerEntry` count, `ActivityLog` count, and ledger sum completely unchanged.
+  - [x] Exact-balance debit drains to `0` (`0.00`) with a matching negative `LedgerEntry`; a subsequent `1`-paisa debit is rejected.
+  - [x] Concurrent debits whose sum exceeds the balance only allow one to succeed (`Serializable` isolation), leaving balance positive (`2000` paise out of `5000`).
+  - [x] Debit for a user with no wallet returns `NotFoundException`; non-positive debit returns `BadRequestException`.
+  - [x] `GET /wallet/me/transactions` rejects unauthenticated (`401`), missing wallet (`404`), and invalid `page`/`limit` (`400`), paginates newest-first with accurate totals and zero gaps/duplicates, returns empty `data` past the final page, and isolates balances/transactions between users.
+- **Note**: No public HTTP debit endpoint exists yet, so debit cases invoke the real `WalletService.applyTransaction()` inside the booted NestJS app against `padmavati_test`.
