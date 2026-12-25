@@ -3,6 +3,10 @@ import type {
   KycStatus,
   RetailerProfile,
   RetailerWithUser,
+  CommissionRule,
+  CommissionType,
+  CommissionRuleValue,
+  ServiceType,
 } from '@/types';
 import { API_BASE_URL } from './config';
 
@@ -121,5 +125,56 @@ export async function updateRetailerKyc(
       Authorization: `Bearer ${accessToken}`,
     },
     body: JSON.stringify({ kycStatus }),
+  });
+}
+
+
+export async function getCommissionRules(
+  accessToken: string,
+  serviceType?: ServiceType
+): Promise<CommissionRule[]> {
+  const query = serviceType ? `?serviceType=${serviceType}` : '';
+
+  return apiRequest<CommissionRule[]>(`/commission/rules${query}`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+}
+
+export async function createCommissionRule(
+  data: {
+    serviceType: ServiceType;
+    type: CommissionType;
+    value: CommissionRuleValue;
+    isActive?: boolean;
+  },
+  accessToken: string
+): Promise<CommissionRule> {
+  return apiRequest<CommissionRule>('/commission/rules', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify(data),
+  });
+}
+
+export async function updateCommissionRule(
+  id: string,
+  data: {
+    type?: CommissionType;
+    value?: CommissionRuleValue;
+    isActive?: boolean;
+  },
+  accessToken: string
+): Promise<CommissionRule> {
+  return apiRequest<CommissionRule>(`/commission/rules/${id}`, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify(data),
   });
 }
