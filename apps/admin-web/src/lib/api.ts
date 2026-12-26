@@ -7,6 +7,8 @@ import type {
   CommissionType,
   CommissionRuleValue,
   ServiceType,
+  ReportingOverview,
+  ReportingTransactionsResponse,
 } from '@/types';
 import { API_BASE_URL } from './config';
 
@@ -177,4 +179,46 @@ export async function updateCommissionRule(
     },
     body: JSON.stringify(data),
   });
+}
+
+export async function getReportingOverview(
+  accessToken: string
+): Promise<ReportingOverview> {
+  return apiRequest<ReportingOverview>('/reporting/overview', {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+}
+
+export async function getReportingTransactions(
+  accessToken: string,
+  filters: {
+    page?: number;
+    limit?: number;
+    from?: string;
+    to?: string;
+    serviceType?: ServiceType;
+  } = {}
+): Promise<ReportingTransactionsResponse> {
+  const params = new URLSearchParams();
+
+  if (filters.page !== undefined) params.set('page', String(filters.page));
+  if (filters.limit !== undefined) params.set('limit', String(filters.limit));
+  if (filters.from) params.set('from', filters.from);
+  if (filters.to) params.set('to', filters.to);
+  if (filters.serviceType) params.set('serviceType', filters.serviceType);
+
+  const query = params.toString();
+
+  return apiRequest<ReportingTransactionsResponse>(
+    `/reporting/transactions${query ? `?${query}` : ''}`,
+    {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    }
+  );
 }
