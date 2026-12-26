@@ -46,6 +46,7 @@ Verify against the running API (and add/run e2e tests in `apps/api/test/`):
 > A bug in a money-moving endpoint is a **real financial bug** (lost or fabricated money), never cosmetic. Any failure below is an automatic **FAIL**.
 
 - [ ] **Insufficient-balance regression _(MOST CRITICAL)_**: Attempting a debit even `1` paisa above the current balance is rejected (`400` `Insufficient wallet balance`) and changes **nothing** — verify `Wallet.balanceInPaise`, `GET /wallet/me/balance`, `Transaction` count, `LedgerEntry` count, `ActivityLog` count, and `SUM(LedgerEntry.delta)` are all identical before and after the failed attempt.
+- [ ] **KYC gating _(REQUIRED FOR COMPLIANCE)_**: Every money-moving `/services/*` endpoint rejects retailers with `PENDING` KYC, `REJECTED` KYC, or no `RetailerProfile` with `403` (`Verified retailer KYC is required`) and writes nothing to wallet/transactions/ledger/activity logs. Only `VERIFIED` retailers may transact. Confirm explicitly whether read-only/non-debit service operations (e.g., AEPS `BALANCE_ENQUIRY` / `MINI_STATEMENT`) should also require `VERIFIED` KYC.
 - [ ] **Exact-balance boundary**: Debiting the exact remaining balance succeeds and leaves `0` paise (`0.00`), with a matching negative `LedgerEntry`; a subsequent `1`-paisa debit is then rejected.
 - [ ] **Cross-table atomicity on success**: Every successful credit/debit updates `Wallet.balanceInPaise`, creates a `Transaction`, creates a matching `LedgerEntry` (`delta` and `resultingBalance`), and writes an `ActivityLog` entry inside a single DB transaction.
 - [ ] **No negative or non-integer amounts**: `0`, negative numbers, decimals/floats, and values above the configured max are rejected with `400` before creating any wallet or ledger rows.
@@ -87,9 +88,9 @@ Verify against the running API (and add/run e2e tests in `apps/api/test/`):
 
 ## 8. Findings / Defect Log
 
-| #   | Area | Severity (`Blocker` / `Major` / `Minor`) | Steps to Reproduce | Expected vs. Actual | Status |
-| --- | ---- | ---------------------------------------- | ------------------ | ------------------- | ------ |
-| 1   |      |                                          |                    |                     |        |
+| #   | Area                               | Severity (`Blocker` / `Major` / `Minor`) | Steps to Reproduce                                                                                               | Expected vs. Actual                                                                                                                                                                                   | Status |
+| --- | ---------------------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| 1   | `POST /services/aeps` (KYC gating) | `Major` (confirm intent)                 | Seed a retailer with `kycStatus: 'PENDING'`, call `POST /services/aeps` with `BALANCE_ENQUIRY`/`MINI_STATEMENT`. | Task expects `403` across every `/services/*` endpoint; currently only `WITHDRAWAL` calls `requireVerifiedKyc()`. `BALANCE_ENQUIRY` and `MINI_STATEMENT` return `201` (simulated, no balance change). | Open   |
 
 ---
 
@@ -126,4 +127,26 @@ Verify against the running API (and add/run e2e tests in `apps/api/test/`):
   - [x] Concurrent debits whose sum exceeds the balance only allow one to succeed (`Serializable` isolation), leaving balance positive (`2000` paise out of `5000`).
   - [x] Debit for a user with no wallet returns `NotFoundException`; non-positive debit returns `BadRequestException`.
   - [x] `GET /wallet/me/transactions` rejects unauthenticated (`401`), missing wallet (`404`), and invalid `page`/`limit` (`400`), paginates newest-first with accurate totals and zero gaps/duplicates, returns empty `data` past the final page, and isolates balances/transactions between users.
-- **Note**: No public HTTP debit endpoint exists yet, so debit cases invoke the real `WalletService.applyTransaction()` inside the booted NestJS app against `padmavati_test`.
+- **Note**: No public HTTP debit endpoint existed when `wallet.e2e-spec.ts` was written (PR #14), so those debit cases invoke `WalletService.applyTransaction()` directly. Real HTTP debit paths (`/services/recharge`, `/services/bbps`, `/services/dmt`, `/services/aeps`) are now covered in `services.e2e-spec.ts`.
+
+### Retailer Services, KYC Gating & Wallet Statement (`apps/api/test/services.e2e-spec.ts`)
+
+- **Verdict**: `PASS WITH NOTES` (see Finding #1 on AEPS non-debit KYC gating)
+- **Database**: `padmavati_test` (migrated through `20261225082204_add_commission_rule`)
+- **Automated e2e checks verified**:
+  - [x] `PENDING` KYC retailer receives `403` from `POST /services/recharge`, `POST /services/bbps`, `POST /services/dmt`, and `POST /services/aeps` (`WITHDRAWAL`), with zero balance/transaction/ledger/activity changes.
+  - [x] `REJECTED` KYC and retailers with no `RetailerProfile` receive `403` on all four debiting service endpoints.
+  - [x] `VERIFIED` retailer successfully executes recharge, BBPS, DMT, and AEPS withdrawal over HTTP; final balance, ledger sum, transaction count, ledger count, and activity count all reconcile exactly.
+  - [x] Over-limit HTTP debit (`POST /services/recharge` with `balance + 1` paisa) returns `400` and leaves balance and DB counts unchanged.
+  - [x] AEPS `BALANCE_ENQUIRY` and `MINI_STATEMENT` return simulated responses and make zero changes to wallet balance or DB rows.
+  - [x] `GET /wallet/me/statement` rejects unauthenticated (`401`), missing wallet (`404`), and invalid date range/format (`400`), excludes out-of-range transactions, and matches exact `totalCreditsInPaise`, `totalDebitsInPaise`, and `netChangeInPaise`.
+  - [x] Documented current `PENDING` KYC behavior on AEPS `BALANCE_ENQUIRY` and `MINI_STATEMENT` (Finding #1 above).
+
+### Commission Rules (`apps/api/test/commission-rules.e2e-spec.ts`)
+
+- **Verdict**: `PASS`
+- **Automated e2e checks verified**:
+  - [x] `GET /commission/rules` rejects unauthenticated (`401`) and allows authenticated `RETAILER`/`ADMIN` (`200`); `POST` and `PATCH` reject `RETAILER` (`403`).
+  - [x] Creating or reactivating a rule for a `serviceType` automatically deactivates the previously active rule for that `serviceType`.
+  - [x] Invalid values (`percent: 150`), empty `PATCH` bodies (`400`), and unknown rule IDs (`404`) are handled cleanly.
+- **Note**: Commission rules are currently standalone CRUD + calculation logic and are not yet auto-credited during `/services/*` transactions.
