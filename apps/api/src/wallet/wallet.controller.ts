@@ -12,8 +12,14 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { MockCreditDto } from './dto/mock-credit.dto';
 import { TransactionHistoryQueryDto } from './dto/transaction-history-query.dto';
+import { WalletStatementQueryDto } from './dto/wallet-statement-query.dto';
 import { WalletService } from './wallet.service';
-import type { MockCreditResult, TransactionHistory, WalletBalance } from './wallet.service';
+import type {
+  MockCreditResult,
+  TransactionHistory,
+  WalletBalance,
+  WalletStatement,
+} from './wallet.service';
 
 @Controller('wallet/me')
 @UseGuards(JwtAuthGuard)
@@ -39,6 +45,18 @@ export class WalletController {
     }
 
     return this.walletService.getTransactions(currentUser.sub, query.page, query.limit);
+  }
+
+  @Get('statement')
+  async getStatement(
+    @CurrentUser() currentUser: JwtPayload | undefined,
+    @Query() query: WalletStatementQueryDto,
+  ): Promise<WalletStatement> {
+    if (!currentUser?.sub) {
+      throw new UnauthorizedException('Invalid authorization token');
+    }
+
+    return this.walletService.getStatement(currentUser.sub, query);
   }
 
   @Post('mock-credit')

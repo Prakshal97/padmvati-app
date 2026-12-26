@@ -5,6 +5,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import type { WalletStatementQueryDto } from './dto/wallet-statement-query.dto';
 import { PrismaService } from '../prisma/prisma.service';
 import { LedgerService } from '../ledger/ledger.service';
 import type {
@@ -43,6 +44,48 @@ export interface TransactionHistory {
     totalRecords: number;
     totalPages: number;
   };
+}
+
+export interface WalletStatementTransaction {
+  id: string;
+  type: WalletTransactionType;
+  status: WalletTransactionStatus;
+  direction: 'CREDIT' | 'DEBIT';
+  amountInPaise: string;
+  description: string | null;
+  createdAt: Date;
+}
+
+export interface WalletStatement {
+  summary: {
+    totalCreditsInPaise: string;
+    totalDebitsInPaise: string;
+    netChangeInPaise: string;
+  };
+  transactions: WalletStatementTransaction[];
+  period: {
+    from: string;
+    to: string;
+  };
+}
+
+function getUtcDateRange(from: string, to: string): { start: Date; endExclusive: Date } {
+  const start = new Date(`${from}T00:00:00.000Z`);
+  const end = new Date(`${to}T00:00:00.000Z`);
+  if (
+    Number.isNaN(start.getTime()) ||
+    Number.isNaN(end.getTime()) ||
+    start.toISOString().slice(0, 10) !== from ||
+    end.toISOString().slice(0, 10) !== to
+  ) {
+    throw new BadRequestException('Dates must be valid calendar dates in YYYY-MM-DD format');
+  }
+  if (start > end) {
+    throw new BadRequestException('from must be earlier than or equal to to');
+  }
+
+  end.setUTCDate(end.getUTCDate() + 1);
+  return { start, endExclusive: end };
 }
 
 function formatPaiseAsRupees(amountInPaise: bigint): string {
@@ -184,6 +227,72 @@ export class WalletService {
         totalRecords,
         totalPages: Math.ceil(totalRecords / limit),
       },
+    };
+  }
+
+  async getStatement(userId: string, query: WalletStatementQueryDto): Promise<WalletStatement> {
+    const { start, endExclusive } = getUtcDateRange(query.from, query.to);
+    const wallet = await this.prisma.client.wallet.findUnique({
+      where: { userId },
+      select: { id: true },
+    });
+
+    if (!wallet) {
+      throw new NotFoundException('Wallet not found');
+    }
+
+    const transactions = await this.prisma.client.transaction.findMany({
+      where: {
+        walletId: wallet.id,
+        createdAt: { gte: start, lt: endExclusive },
+        ledgerEntry: { isNot: null },
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: {
+        id: true,
+        type: true,
+        status: true,
+        amountInPaise: true,
+        description: true,
+        createdAt: true,
+        ledgerEntry: { select: { delta: true } },
+      },
+    });
+
+    let totalCreditsInPaise = 0n;
+    let totalDebitsInPaise = 0n;
+    const statementTransactions = transactions.map((transaction) => {
+      const ledgerDelta = transaction.ledgerEntry?.delta;
+      if (ledgerDelta === undefined || ledgerDelta === 0n) {
+        throw new InternalServerErrorException('Unable to build wallet statement');
+      }
+
+      const direction: 'CREDIT' | 'DEBIT' = ledgerDelta > 0n ? 'CREDIT' : 'DEBIT';
+      if (direction === 'CREDIT') {
+        totalCreditsInPaise += transaction.amountInPaise;
+      } else {
+        totalDebitsInPaise += transaction.amountInPaise;
+      }
+
+      return {
+        id: transaction.id,
+        type: transaction.type,
+        status: transaction.status,
+        direction,
+        amountInPaise: transaction.amountInPaise.toString(),
+        description: transaction.description,
+        createdAt: transaction.createdAt,
+      };
+    });
+
+    return {
+      summary: {
+        totalCreditsInPaise: totalCreditsInPaise.toString(),
+        totalDebitsInPaise: totalDebitsInPaise.toString(),
+        netChangeInPaise: (totalCreditsInPaise - totalDebitsInPaise).toString(),
+      },
+      transactions: statementTransactions,
+      period: { from: query.from, to: query.to },
     };
   }
 }
