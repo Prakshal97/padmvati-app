@@ -5,6 +5,7 @@ import { AuthModule } from './auth/auth.module';
 import { CommissionModule } from './commission/commission.module';
 import { HealthModule } from './health/health.module';
 import { PrismaModule } from './prisma/prisma.module';
+import { ReportingModule } from './reporting/reporting.module';
 import { RetailersModule } from './retailers/retailers.module';
 import { UsersModule } from './users/users.module';
 import { WalletModule } from './wallet/wallet.module';
@@ -21,6 +22,7 @@ import { WalletModule } from './wallet/wallet.module';
     UsersModule,
     RetailersModule,
     CommissionModule,
+    ReportingModule,
     WalletModule,
   ],
 })
