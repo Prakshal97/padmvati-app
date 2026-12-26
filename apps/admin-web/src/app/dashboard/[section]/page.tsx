@@ -1,6 +1,7 @@
 import KycManagement from '@/components/kyc/KycManagement';
 import UserManagement from '@/components/users/UserManagement';
 import CommissionManagement from '@/components/commissions/CommissionManagement';
+import ReportingDashboard from '@/components/reporting/ReportingDashboard';
 import { notFound } from 'next/navigation';
 import { ArrowRight, Clock3 } from 'lucide-react';
 import { navigationItems } from '@/lib/navigation';
@@ -29,6 +30,9 @@ export default async function ModulePage({
   }
   if (section === 'commissions') {
     return <CommissionManagement />;
+  }
+  if (section === 'reports' || section === 'analytics') {
+    return <ReportingDashboard />;
   }
 
   return (

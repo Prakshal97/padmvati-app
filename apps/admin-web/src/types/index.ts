@@ -80,3 +80,40 @@ export interface CommissionRule {
   createdAt: string;
   updatedAt: string;
 }
+
+export interface ReportingOverview {
+  date: string;
+  timezone: string;
+  totalRetailers: number;
+  totalVerifiedRetailers: number;
+  transactions: {
+    totalCount: number;
+    successfulCount: number;
+  };
+  totalTransactionVolumeInPaise: string;
+  totalCommissionPaidInPaise: string;
+  commissionBasis: 'RECOMPUTED_FROM_ACTIVE_RULES';
+}
+
+export interface ReportingTransaction {
+  id: string;
+  type: ServiceType;
+  status: string;
+  amountInPaise: string;
+  description: string | null;
+  createdAt: string;
+  retailer: {
+    userId: string;
+    name: string;
+    phone: string;
+    shopName: string | null;
+  };
+}
+
+export interface ReportingTransactionsResponse {
+  items: ReportingTransaction[];
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
