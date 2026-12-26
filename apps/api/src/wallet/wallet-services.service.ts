@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ForbiddenException,
   Injectable,
   InternalServerErrorException,
@@ -10,6 +11,8 @@ import { WalletService } from './wallet.service';
 import type { RechargeDto } from './dto/recharge.dto';
 import type { BbpsDto } from './dto/bbps.dto';
 import type { DmtDto } from './dto/dmt.dto';
+import type { AepsDto } from './dto/aeps.dto';
+import { MAX_SERVICE_AMOUNT_IN_PAISE } from './wallet.constants';
 
 export interface ServiceTransactionResponse {
   success: true;
@@ -24,6 +27,38 @@ export interface ServiceTransactionResponse {
     billerId?: string;
   };
 }
+
+export type AepsResponse =
+  | {
+      success: true;
+      message: string;
+      data: {
+        operation: 'WITHDRAWAL';
+        transactionId: string;
+        type: 'AEPS';
+        amountInPaise: number;
+        status: AppliedWalletTransaction['status'];
+      };
+    }
+  | {
+      success: true;
+      message: string;
+      data: {
+        operation: 'BALANCE_ENQUIRY';
+        simulated: true;
+        balanceInPaise: string;
+        balanceInRupees: string;
+      };
+    }
+  | {
+      success: true;
+      message: string;
+      data: {
+        operation: 'MINI_STATEMENT';
+        simulated: true;
+        transactions: [];
+      };
+    };
 
 @Injectable()
 export class WalletServicesService {
@@ -96,6 +131,64 @@ export class WalletServicesService {
         type: 'DMT',
         amountInPaise: dto.amountInPaise,
         status: transaction.status,
+      },
+    };
+  }
+
+  async aeps(userId: string, dto: AepsDto): Promise<AepsResponse> {
+    if (dto.operation === 'WITHDRAWAL') {
+      const amountInPaise = dto.amountInPaise;
+      if (
+        typeof amountInPaise !== 'number' ||
+        !Number.isSafeInteger(amountInPaise) ||
+        amountInPaise < 1 ||
+        amountInPaise > MAX_SERVICE_AMOUNT_IN_PAISE
+      ) {
+        throw new BadRequestException('amountInPaise must be a positive supported integer');
+      }
+
+      await this.requireVerifiedKyc(userId);
+      const transaction = await this.walletService.applyTransaction(
+        userId,
+        'AEPS',
+        BigInt(amountInPaise),
+        'DEBIT',
+      );
+
+      return {
+        success: true,
+        message: 'AEPS withdrawal completed successfully (simulated)',
+        data: {
+          operation: 'WITHDRAWAL',
+          transactionId: transaction.transactionId,
+          type: 'AEPS',
+          amountInPaise,
+          status: transaction.status,
+        },
+      };
+    }
+
+    if (dto.operation === 'BALANCE_ENQUIRY') {
+      const balance = await this.walletService.getBalance(userId);
+      return {
+        success: true,
+        message: 'AEPS balance enquiry completed (simulated)',
+        data: {
+          operation: 'BALANCE_ENQUIRY',
+          simulated: true,
+          balanceInPaise: balance.balanceInPaise,
+          balanceInRupees: balance.balanceInRupees,
+        },
+      };
+    }
+
+    return {
+      success: true,
+      message: 'AEPS mini statement completed (simulated; no provider data)',
+      data: {
+        operation: 'MINI_STATEMENT',
+        simulated: true,
+        transactions: [],
       },
     };
   }

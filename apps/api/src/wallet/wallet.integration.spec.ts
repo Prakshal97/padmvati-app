@@ -39,6 +39,23 @@ interface TransactionHistoryResult {
   };
 }
 
+interface WalletStatementResult {
+  summary: {
+    totalCreditsInPaise: string;
+    totalDebitsInPaise: string;
+    netChangeInPaise: string;
+  };
+  transactions: Array<{
+    id: string;
+    type: string;
+    status: string;
+    direction: 'CREDIT' | 'DEBIT';
+    amountInPaise: string;
+    createdAt: string;
+  }>;
+  period: { from: string; to: string };
+}
+
 const SERVICE_CASES = [
   {
     path: 'recharge',
@@ -184,10 +201,218 @@ integrationDescribe('Wallet API integration', () => {
       body: JSON.stringify({ amountInPaise: 100 }),
     });
     const transactionsResponse = await fetch(`${baseUrl}/wallet/me/transactions`);
+    const statementResponse = await fetch(
+      `${baseUrl}/wallet/me/statement?from=2026-12-01&to=2026-12-02`,
+    );
 
     expect(balanceResponse.status).toBe(401);
     expect(creditResponse.status).toBe(401);
     expect(transactionsResponse.status).toBe(401);
+    expect(statementResponse.status).toBe(401);
+  });
+
+  it('rejects unauthenticated AEPS requests', async () => {
+    const response = await fetch(`${baseUrl}/services/aeps`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ operation: 'MINI_STATEMENT' }),
+    });
+
+    expect(response.status).toBe(401);
+  });
+
+  it('validates AEPS operation and withdrawal amount', async () => {
+    const { token } = await createAuthenticatedUser();
+    const invalidBodies = [
+      {},
+      { operation: 'UNKNOWN' },
+      { operation: 'WITHDRAWAL' },
+      { operation: 'WITHDRAWAL', amountInPaise: 0 },
+      { operation: 'WITHDRAWAL', amountInPaise: -1 },
+      { operation: 'WITHDRAWAL', amountInPaise: 1.5 },
+      { operation: 'WITHDRAWAL', amountInPaise: 10_000_001 },
+    ];
+
+    for (const body of invalidBodies) {
+      const response = await fetch(`${baseUrl}/services/aeps`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(400);
+    }
+  });
+
+  it('allows verified AEPS withdrawal and records the debit in wallet history', async () => {
+    const { user, token } = await createVerifiedRetailer();
+    await walletService.applyTransaction(user.id, 'MOCK_CREDIT', 100_000n, 'CREDIT');
+
+    const response = await fetch(`${baseUrl}/services/aeps`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ operation: 'WITHDRAWAL', amountInPaise: 50_000 }),
+    });
+    const result = (await response.json()) as {
+      data: { transactionId: string; type: string; amountInPaise: number; status: string };
+    };
+    const wallet = await prisma.client.wallet.findUniqueOrThrow({
+      where: { userId: user.id },
+    });
+    const ledgerEntry = await prisma.client.ledgerEntry.findUniqueOrThrow({
+      where: { transactionId: result.data.transactionId },
+    });
+    const historyResponse = await fetch(`${baseUrl}/wallet/me/transactions`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    const history = (await historyResponse.json()) as TransactionHistoryResult;
+
+    expect(response.status).toBe(201);
+    expect(result.data).toMatchObject({
+      transactionId: expect.any(String),
+      type: 'AEPS',
+      amountInPaise: 50_000,
+      status: 'SUCCESS',
+    });
+    expect(wallet.balanceInPaise).toBe(50_000n);
+    expect(ledgerEntry.delta).toBe(-50_000n);
+    expect(ledgerEntry.resultingBalance).toBe(50_000n);
+    expect(history.data).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: result.data.transactionId,
+          type: 'AEPS',
+          amountInPaise: '50000',
+        }),
+      ]),
+    );
+  });
+
+  it.each([
+    { profile: 'missing' },
+    { profile: 'pending', kycStatus: 'PENDING' },
+    { profile: 'rejected', kycStatus: 'REJECTED' },
+  ])('rejects AEPS withdrawal when KYC is $profile', async ({ kycStatus }) => {
+    const { user, token } = await createAuthenticatedUser();
+    if (kycStatus) {
+      await prisma.client.$executeRaw`
+        INSERT INTO "RetailerProfile"
+          ("id", "userId", "shopName", "address", "kycStatus", "createdAt", "updatedAt")
+        VALUES
+          (${randomUUID()}, ${user.id}, 'Test Retailer', 'Test address',
+           ${kycStatus}::"KycStatus", NOW(), NOW())
+      `;
+    }
+    await walletService.applyTransaction(user.id, 'MOCK_CREDIT', 1000n, 'CREDIT');
+
+    const response = await fetch(`${baseUrl}/services/aeps`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ operation: 'WITHDRAWAL', amountInPaise: 500 }),
+    });
+    const wallet = await prisma.client.wallet.findUniqueOrThrow({
+      where: { userId: user.id },
+    });
+
+    expect(response.status).toBe(403);
+    await expect(prisma.client.transaction.count({ where: { walletId: wallet.id } })).resolves.toBe(
+      1,
+    );
+    await expect(
+      prisma.client.ledgerEntry.aggregate({
+        where: { walletId: wallet.id },
+        _sum: { delta: true },
+      }),
+    ).resolves.toMatchObject({ _sum: { delta: 1000n } });
+    await expect(prisma.client.activityLog.count({ where: { walletId: wallet.id } })).resolves.toBe(
+      1,
+    );
+  });
+
+  it('rejects AEPS withdrawal exceeding balance without creating records', async () => {
+    const { user, token } = await createVerifiedRetailer();
+    await walletService.applyTransaction(user.id, 'MOCK_CREDIT', 1000n, 'CREDIT');
+
+    const response = await fetch(`${baseUrl}/services/aeps`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ operation: 'WITHDRAWAL', amountInPaise: 1001 }),
+    });
+    const wallet = await prisma.client.wallet.findUniqueOrThrow({
+      where: { userId: user.id },
+    });
+
+    expect(response.status).toBe(400);
+    await expect(prisma.client.transaction.count({ where: { walletId: wallet.id } })).resolves.toBe(
+      1,
+    );
+    await expect(
+      prisma.client.ledgerEntry.aggregate({
+        where: { walletId: wallet.id },
+        _sum: { delta: true },
+      }),
+    ).resolves.toMatchObject({ _sum: { delta: 1000n } });
+    await expect(prisma.client.activityLog.count({ where: { walletId: wallet.id } })).resolves.toBe(
+      1,
+    );
+  });
+
+  it.each([
+    {
+      operation: 'BALANCE_ENQUIRY',
+      expected: { balanceInPaise: '2500', balanceInRupees: '25.00' },
+    },
+    {
+      operation: 'MINI_STATEMENT',
+      expected: { transactions: [] },
+    },
+  ])('does not post financial records for AEPS $operation', async ({ operation, expected }) => {
+    const { user, token } = await createAuthenticatedUser();
+    await walletService.applyTransaction(user.id, 'MOCK_CREDIT', 2500n, 'CREDIT');
+    const wallet = await prisma.client.wallet.findUniqueOrThrow({
+      where: { userId: user.id },
+    });
+    const transactionsBefore = await prisma.client.transaction.count({
+      where: { walletId: wallet.id },
+    });
+    const ledgerBefore = await prisma.client.ledgerEntry.count({ where: { walletId: wallet.id } });
+
+    const response = await fetch(`${baseUrl}/services/aeps`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ operation }),
+    });
+    const result = (await response.json()) as {
+      success: boolean;
+      data: Record<string, unknown>;
+    };
+
+    expect(response.status).toBe(201);
+    expect(result.success).toBe(true);
+    expect(result.data).toMatchObject({ operation, simulated: true, ...expected });
+    await expect(prisma.client.transaction.count({ where: { walletId: wallet.id } })).resolves.toBe(
+      transactionsBefore,
+    );
+    await expect(prisma.client.ledgerEntry.count({ where: { walletId: wallet.id } })).resolves.toBe(
+      ledgerBefore,
+    );
+    await expect(
+      prisma.client.wallet.findUniqueOrThrow({ where: { id: wallet.id } }),
+    ).resolves.toMatchObject({ balanceInPaise: 2500n });
   });
 
   it.each(SERVICE_CASES)('rejects unauthenticated $path requests', async (serviceCase) => {
@@ -546,6 +771,107 @@ integrationDescribe('Wallet API integration', () => {
       totalRecords: 2,
       totalPages: 1,
     });
+  });
+
+  it('returns an authenticated-user statement with inclusive UTC date boundaries and correct totals', async () => {
+    const first = await createAuthenticatedUser();
+    const second = await createAuthenticatedUser();
+    const credit = await walletService.applyTransaction(
+      first.user.id,
+      'MOCK_CREDIT',
+      10_000n,
+      'CREDIT',
+    );
+    const debit = await walletService.applyTransaction(first.user.id, 'DMT', 2000n, 'DEBIT');
+    const outsideRange = await walletService.applyTransaction(
+      first.user.id,
+      'MOCK_CREDIT',
+      3000n,
+      'CREDIT',
+    );
+    const otherUserCredit = await walletService.applyTransaction(
+      second.user.id,
+      'MOCK_CREDIT',
+      9000n,
+      'CREDIT',
+    );
+
+    await prisma.client.transaction.update({
+      where: { id: credit.transactionId },
+      data: { createdAt: new Date('2026-12-01T00:00:00.000Z') },
+    });
+    await prisma.client.transaction.update({
+      where: { id: debit.transactionId },
+      data: { createdAt: new Date('2026-12-02T23:59:59.999Z') },
+    });
+    await prisma.client.transaction.update({
+      where: { id: outsideRange.transactionId },
+      data: { createdAt: new Date('2026-12-03T00:00:00.000Z') },
+    });
+    await prisma.client.transaction.update({
+      where: { id: otherUserCredit.transactionId },
+      data: { createdAt: new Date('2026-12-02T12:00:00.000Z') },
+    });
+
+    const response = await fetch(`${baseUrl}/wallet/me/statement?from=2026-12-01&to=2026-12-02`, {
+      headers: { authorization: `Bearer ${first.token}` },
+    });
+    const statement = (await response.json()) as WalletStatementResult;
+
+    expect(response.status).toBe(200);
+    expect(statement.summary).toEqual({
+      totalCreditsInPaise: '10000',
+      totalDebitsInPaise: '2000',
+      netChangeInPaise: '8000',
+    });
+    expect(statement.period).toEqual({ from: '2026-12-01', to: '2026-12-02' });
+    expect(statement.transactions).toHaveLength(2);
+    expect(statement.transactions.map((transaction) => transaction.id)).toEqual([
+      debit.transactionId,
+      credit.transactionId,
+    ]);
+    expect(statement.transactions.map((transaction) => transaction.direction)).toEqual([
+      'DEBIT',
+      'CREDIT',
+    ]);
+    expect(statement.transactions.map((transaction) => transaction.id)).not.toContain(
+      outsideRange.transactionId,
+    );
+    expect(statement.transactions.map((transaction) => transaction.id)).not.toContain(
+      otherUserCredit.transactionId,
+    );
+  });
+
+  it('returns zero totals and no transactions for an empty statement date range', async () => {
+    const { user, token } = await createAuthenticatedUser();
+    await walletService.applyTransaction(user.id, 'MOCK_CREDIT', 100n, 'CREDIT');
+
+    const response = await fetch(`${baseUrl}/wallet/me/statement?from=2026-12-01&to=2026-12-02`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    const statement = (await response.json()) as WalletStatementResult;
+
+    expect(response.status).toBe(200);
+    expect(statement.summary).toEqual({
+      totalCreditsInPaise: '0',
+      totalDebitsInPaise: '0',
+      netChangeInPaise: '0',
+    });
+    expect(statement.transactions).toEqual([]);
+  });
+
+  it.each([
+    'from=not-a-date&to=2026-12-02',
+    'from=2026-02-30&to=2026-12-02',
+    'from=2026-12-03&to=2026-12-02',
+    'from=2026-12-01',
+  ])('rejects invalid wallet statement query %s', async (query) => {
+    const { token } = await createAuthenticatedUser();
+    const response = await fetch(`${baseUrl}/wallet/me/statement?${query}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+
+    expect(response.status).toBe(400);
   });
 
   it.each(['page=0', 'page=1.5', 'page=abc', 'limit=0', 'limit=101'])(
