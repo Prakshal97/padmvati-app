@@ -41,6 +41,8 @@ Optional overrides:
 - `app.e2e-spec.ts`: Smoke tests covering `/health`, OTP login success/failure paths, validation, and auth guards.
 - `auth-users.e2e-spec.ts`: Full e2e coverage for OTP authentication, `GET /users` RBAC, and `PATCH /users/:id` activation/deactivation.
 - `wallet.e2e-spec.ts`: E2E coverage for wallet credits, ledger/balance/activity consistency, insufficient-balance and concurrent debit protection, and `GET /wallet/me/transactions` pagination and user isolation.
+- `services.e2e-spec.ts`: E2E coverage for KYC gating (`PENDING`/`REJECTED`/missing profile), verified `recharge`/`bbps`/`dmt`/`aeps` HTTP paths, non-debit AEPS operations, and `GET /wallet/me/statement` date filtering and totals.
+- `commission-rules.e2e-spec.ts`: E2E coverage for `/commission/rules` RBAC, single-active-rule invariant, and validation.
 
 ## Design Decisions
 
